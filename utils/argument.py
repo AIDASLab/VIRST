@@ -171,3 +171,21 @@ class TrainingArguments(transformers.TrainingArguments):
     split: str = field(default='val')
     eval_output_root: str = field(default="./eval_results")
     eval_log_root: Optional[str] = field(default=None)
+
+    # ---- VIRST training (train.py) ----
+    stage: int = field(
+        default=1,
+        metadata={"help": "Training stage (paper Sec. 3.5): 1 = alignment, 2 = few-image prediction, 3 = propagation."},
+    )
+    # Defaults below are the values used for the paper (Appendix A.2).
+    weight_decay: float = field(default=0.01)
+    gradient_accumulation_steps: int = field(default=16)
+    max_grad_norm: float = field(default=0.5)
+    warmup_steps: int = field(default=100)
+    save_epochs: int = field(default=20, metadata={"help": "Save a checkpoint every N epochs (and at the last epoch)."})
+    valid_datasets: str = field(
+        default="mevis_valid,revos_valid",
+        metadata={"help": "Comma-separated RVOS splits for the periodic validation loss. Empty string disables validation."},
+    )
+    valid_samples_per_rank: int = field(default=30)
+    save_visualizations: bool = field(default=False, metadata={"help": "Dump mask overlays for train/valid samples."})

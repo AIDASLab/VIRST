@@ -30,7 +30,7 @@
 - [x] release data code
 - [x] release utility scripts
 - [x] release eval script
-- [ ] release training scripts
+- [x] release training scripts
 - [ ] demo script
 
 ## Overview
@@ -38,7 +38,7 @@
 This repository contains the core training and evaluation code for VIRST, including:
 
 - model definition in `model/`
-- training entrypoints in `train.py` and `train_stage3.py`
+- training entrypoint for all three stages in `train.py` (`scripts/train_stage{1,2,3}.sh`)
 - RVOS evaluation in `eval.py`
 - dataset handling in `data/`
 - utility code in `utils/`
@@ -106,14 +106,16 @@ huggingface-cli download OpenGVLab/VideoChat-Flash-Qwen2-7B_res448 \
 
 ## Checkpoint
 
-Pretrained checkpoint: [Google Drive](https://drive.google.com/file/d/19PrTMWWzGHBTrZ0JTe1feH205vjHkoNx/view?usp=sharing)
+Pretrained checkpoint: [Google Drive](https://drive.google.com/file/d/19PrTMWWzGHBTrZ0JTe1feH205vjHkoNx/view?usp=sharing) (downloaded to `checkpoints/virst_checkpoint.pt` by `scripts/setup_assets.sh`)
 
 
 ## Dataset 
-- Download Ref-DAVIS, Ref-YouTube-VOS, [MeViS](https://github.com/henghuiding/MeViS), [ReVOS](https://github.com/cilinyan/VISA)
 - By default, `data/dataset_config.py` resolves dataset paths to absolute paths under `<repo>/dataset/`.
 - You can override the defaults with `VIRST_LISA_ROOT`, `VIRST_RVOS_ROOT`, `VIRST_CHATUNIVI_ROOT`, and `VIRST_VQA_VIDEO_ROOT`.
-- Store them in the following directory 
+- Evaluation only needs `RVOS_ROOT`. Training additionally needs the image segmentation data (`LISA`) and the video QA data.
+
+### RVOS (`dataset/RVOS_ROOT`, training and evaluation)
+- Download Ref-DAVIS17, Ref-YouTube-VOS, [MeViS](https://github.com/henghuiding/MeViS), and [ReVOS / LV-VIS](https://github.com/cilinyan/VISA) (in the VISA format).
 
 For the documented `mevis_valid` evaluation, download the official MeViS
 `valid_u` split from [`FudanCVL/MeViSv2`](https://huggingface.co/datasets/FudanCVL/MeViSv2)
@@ -138,6 +140,8 @@ cp dataset/.mevis-download/valid_u/meta_expressions_v2.json \
 The filename mapping in the final command is required because VIRST expects the
 annotation file to be named `meta_expressions.json`.
 
+Store the datasets in the following directory:
+
 ```
 RVOS_ROOT
 ├── ReVOS
@@ -151,7 +155,7 @@ RVOS_ROOT
 |       ├── JPEGImages
 |       ├── mask_dict.json
 |       └── meta_expressions.json
-├── Ref-Youtube-VOS
+├── refytvos
 │   ├── meta_expressions
 |   |   ├── train/meta_expressions.json
 |   |   └── valid/meta_expressions.json
@@ -171,11 +175,85 @@ RVOS_ROOT
 |       ├── JPEGImages
 |       └── mask_dict.pkl
 └── mevis
+    ├── train      # JPEGImages, mask_dict.json, meta_expressions.json
+    ├── valid_u    # JPEGImages, mask_dict.json, meta_expressions.json
+    └── valid      # JPEGImages, meta_expressions.json
 ```
+
+### Image segmentation (`dataset/LISA`, training only)
+Follow the [LISA dataset instructions](https://github.com/JIA-Lab-research/LISA#training-data-preparation) (semantic segmentation, referring segmentation, and ReasonSeg):
+
+```
+LISA
+├── sem_seg
+│   ├── ade20k        # images/, annotations/
+│   ├── cocostuff     # train2017/
+│   ├── coco          # train2017/ (images for PACO-LVIS)
+│   ├── mapillary     # config_v2.0.json, training/
+│   └── vlpart
+│       ├── paco      # annotations/
+│       └── pascal_part
+├── refer_seg
+│   ├── images        # mscoco/images/train2014, saiapr_tc-12
+│   ├── refclef
+│   ├── refcoco
+│   ├── refcoco+
+│   └── refcocog
+└── reason_seg
+    ├── train
+    ├── val
+    └── explanatory/train.json
+```
+
+### Video QA (`dataset/LLaVA-Video-178K/0_30_s_academic_v0_1`, training only)
+Download the `0_30_s_academic_v0_1` subset of [LLaVA-Video-178K](https://huggingface.co/datasets/lmms-lab/LLaVA-Video-178K) and extract its videos into frames:
+
+```bash
+cd dataset/LLaVA-Video-178K/0_30_s_academic_v0_1
+for f in 0_30_s_academic_v0_1_videos_*.tar.gz; do tar -xzf "$f"; done
+cd -
+python utils/frame_extract.py dataset/LLaVA-Video-178K/0_30_s_academic_v0_1 \
+    --dst-root dataset/LLaVA-Video-178K/0_30_s_academic_v0_1/JPEGImages
+```
+
+```
+0_30_s_academic_v0_1
+├── 0_30_s_academic_v0_1_cap_processed.json
+└── JPEGImages
+```
+
+## Training
+
+VIRST is trained in three stages (Sec. 3.5 of the paper). All stages use `train.py`; `--stage` selects the trainable modules and whether temporal propagation is used.
+
+| Stage | Script | Init | Trainable (+ LoRA on the LLM) | Propagation | LR | Epochs |
+|---|---|---|---|---|---|---|
+| 1. Alignment | `scripts/train_stage1.sh` | VideoChat-Flash + SAM 2.1 | ST-Fusion, LM head | ✗ | 2e-4 | 100 |
+| 2. Few-image prediction | `scripts/train_stage2.sh` | Stage 1 | + VLM projector, SAM2 mask decoder & memory | ✗ | 2e-4 | 160 |
+| 3. Propagation | `scripts/train_stage3.sh` | Stage 2 | same as Stage 2 | ✓ | 1e-5 | 240 |
+
+```bash
+bash scripts/train_stage1.sh
+STAGE1_CHECKPOINT=./output/checkpoints/<stage1_run>/epoch99.pth bash scripts/train_stage2.sh
+STAGE2_CHECKPOINT=./output/checkpoints/<stage2_run>/epoch159.pth bash scripts/train_stage3.sh
+```
+
+Notes:
+- The paper setting is 8 × H100 (80GB), micro-batch 1 per GPU with 16 gradient-accumulation steps (effective batch 128), bf16 and DeepSpeed ZeRO-2. Set `NUM_GPUS` to change the number of GPUs, or `GPU_IDS=0,1,2,3` to pick specific ones (deepspeed ignores `CUDA_VISIBLE_DEVICES` here); the effective batch is `#GPUs × 16`. Extra arguments are passed through to `train.py`, e.g. `bash scripts/train_stage1.sh --steps_per_epoch 32 --num_train_epochs 1` for a quick check.
+- One "epoch" is `--steps_per_epoch 1500` samples drawn from the training mixture (semantic seg : referring seg : reasoning seg : RVOS : video QA = 4 : 3 : 1 : 12 : 1), shared across all GPUs.
+- After a 100-step linear warmup the learning rate stays practically constant (the decay horizon in `train.py` is counted in samples, not optimizer steps). This is the schedule used for the released checkpoint.
+- Logs and checkpoints go to `OUTPUT_DIR` (default `./output`): `logs/<run>/<rank>.txt` lists every trainable/frozen parameter, and checkpoints are saved every 20 epochs as `checkpoints/<run>/epoch<N>.pth` (0-based epoch index).
+- Set `USE_WANDB=True` to log to Weights & Biases (`pip install wandb` and `wandb login` first).
+- A small validation loss on MeViS `valid_u` and ReVOS `valid` is computed every 10 epochs; pass `--valid_datasets ""` to disable it.
 
 ## Evaluation
 
 ### MeViS v1
+
+Before running evaluation, make sure both are available:
+
+- the VIRST checkpoint passed through `MODEL_CHECKPOINT`
+- the base VideoChat-Flash weights downloaded under `checkpoints/videochat`
 
 Run MeViS evaluation with:
 
